@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Viewer</title>
+<style>
+:root{color-scheme:light;--bg:#f4f4f2;--panel:#fff;--text:#18191b;--muted:#5d6066;--line:#d5d6d2;--accent:#1d5bd8;--on:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111214;--panel:#1a1c1f;--text:#eceef0;--muted:#a2a7ae;--line:#32353a;--accent:#7ba7ff;--on:#0c1220}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:24px 16px}
+h1{font-size:1.25rem;margin:0 0 16px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+input,button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:44px;padding:0 12px}
+button{cursor:pointer}
+button[aria-pressed="true"]{background:var(--accent);color:var(--on);border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#url{flex:1;min-width:220px}
+#stage{aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden}
+#stage video,#stage iframe{width:100%;height:100%;display:block}
+#slider{flex:1;min-width:160px;padding:0}
+#custom{width:96px}
+#status{color:var(--muted);min-height:1.5em;margin:8px 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Video Viewer</h1>
+  <form class="row" id="load">
+    <input id="url" type="text" placeholder="YouTube or Streamable link" aria-label="Video link">
+    <button>Load link</button>
+    <button type="button" id="pick">Open file</button>
+    <input type="file" id="file" accept="video/*" hidden>
+  </form>
+
+  <div id="stage">
+    <video id="video" controls playsinline></video>
+    <div id="ytWrap" hidden style="height:100%"><div id="yt"></div></div>
+  </div>
+  <p id="status" role="status">Load a link, open a file, or drop a file anywhere.</p>
+
+  <div class="row">
+    <button id="play">Play / Pause</button>
+    <button id="reverse" aria-pressed="false">Reverse</button>
+    <button id="slower">Slower</button>
+    <input type="range" id="slider" min="0.1" max="4" step="0.05" value="1" aria-label="Speed slider">
+    <input type="number" id="custom" min="0.1" max="16" step="0.05" value="1" aria-label="Custom speed">
+    <button id="reset">1×</button>
+  </div>
+  <p style="color:var(--muted)">Ctrl/⌘+S slower · D faster · R reverse · Space play/pause</p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $("video");
+const LADDER = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 6, 8, 12, 16];
+
+let mode = "file";      // "file" (also Streamable) or "youtube"
+let rate = 1;
+let reversing = false;
+let generation = 0;     // invalidates stale reverse loops
+let loadId = 0;         // invalidates stale async loads
+let yt = null, ytReady = false, ytTimer = 0, objectUrl = null, apiPromise = null;
+
+const say = msg => $("status").textContent = msg;
+
+/* ---------- speed ---------- */
+function setRate(value) {
+  if (!Number.isFinite(value)) return;
+  let next = Math.min(16, Math.max(0.1, value));
+  if (mode === "youtube" && ytReady) {
+    const allowed = yt.getAvailablePlaybackRates();
+    const snapped = allowed.reduce((a, b) => Math.abs(b - next) < Math.abs(a - next) ? b : a);
+    if (snapped !== next && !reversing) say(`YouTube only allows ${allowed.join(", ")}`);
+    // Reverse is simulated by seeking, so it can use any speed.
+    if (!reversing) next = snapped;
+    yt.setPlaybackRate(snapped);
+  } else {
+    video.defaultPlaybackRate = video.playbackRate = next;
+  }
+  rate = next;
+  $("slider").value = next;
+  $("custom").value = +next.toFixed(2);
+}
+
+function step(dir) {
+  let list = LADDER;
+  if (mode === "youtube" && ytReady && !reversing) list = yt.getAvailablePlaybackRates();
+  const next = dir < 0
+    ? [...list].reverse().find(r => r < rate - 0.001)
+    : list.find(r => r > rate + 0.001);
+  if (next !== undefined) {
+    setRate(next);
+    say(`Speed ${next}×`);
+  }
+}
+
+/* ---------- reverse ---------- */
+function stopReverse() {
+  if (!reversing) return;
+  reversing = false;
+  generation++;
+  clearInterval(ytTimer);
+  $("reverse").setAttribute("aria-pressed", "false");
+  if (mode === "youtube") setRate(rate);
+}
+
+function startReverse() {
+  if (mode === "file" ? !video.duration : !ytReady) return say("Load a video first.");
+  reversing = true;
+  const mine = ++generation;
+  $("reverse").setAttribute("aria-pressed", "true");
+  let last = performance.now();
+  const elapsed = () => {
+    const now = performance.now(), dt = (now - last) / 1000;
+    last = now;
+    return dt;
+  };
+
+  if (mode === "youtube") {
+    yt.pauseVideo();
+    let pos = yt.getCurrentTime() || yt.getDuration();
+    ytTimer = setInterval(() => {
+      pos = Math.max(0, pos - elapsed() * rate);
+      yt.seekTo(pos, true);
+      yt.pauseVideo();
+      if (pos === 0) stopReverse();
+    }, 200);
+    return say("Reversing (YouTube is choppy and silent here)");
+  }
+
+  video.pause();
+  if (video.currentTime < 0.05) video.currentTime = video.duration;
+  // One seek in flight at a time; wall-clock delta keeps the speed accurate.
+  const tick = () => {
+    if (mine !== generation) return;
+    const t = Math.max(0, video.currentTime - elapsed() * rate);
+    if (t > 0) video.addEventListener("seeked", () => requestAnimationFrame(tick), { once: true });
+    video.currentTime = t;
+    if (t === 0) stopReverse();
+  };
+  requestAnimationFrame(tick);
+  say("Reversing (no audio)");
+}
+
+const toggleReverse = () => reversing ? stopReverse() : startReverse();
+
+function togglePlay() {
+  if (reversing) return stopReverse();
+  if (mode === "youtube") {
+    if (ytReady) yt.getPlayerState() === 1 ? yt.pauseVideo() : yt.playVideo();
+  } else if (video.src) {
+    video.paused ? video.play() : video.pause();
+  }
+}
+
+/* ---------- sources ---------- */
+function reset(nextMode) {
+  stopReverse();
+  mode = nextMode;
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  if (ytReady) yt.stopVideo();
+  if (objectUrl) URL.revokeObjectURL(objectUrl);
+  objectUrl = null;
+  video.hidden = mode === "youtube";
+  $("ytWrap").hidden = mode !== "youtube";
+  return ++loadId;
+}
+
+function playFile(src, label) {
+  video.src = src;
+  setRate(rate);
+  video.play().catch(() => {});
+  say(label);
+}
+
+function openFile(file) {
+  if (!file) return;
+  reset("file");
+  objectUrl = URL.createObjectURL(file);
+  playFile(objectUrl, file.name);
+}
+
+function loadApi() {
+  return apiPromise ??= new Promise((resolve, reject) => {
+    window.onYouTubeIframeAPIReady = resolve;
+    const s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    s.onerror = () => { apiPromise = null; reject(new Error("Could not reach YouTube")); };
+    document.head.append(s);
+  });
+}
+
+async function openYouTube(id, start) {
+  const mine = reset("youtube");
+  say("Loading YouTube…");
+  await loadApi();
+  if (mine !== loadId) return;
+  if (yt) {
+    if (ytReady) yt.loadVideoById(id, start);
+    return;
+  }
+  yt = new YT.Player("yt", {
+    width: "100%", height: "100%", videoId: id,
+    playerVars: { autoplay: 1, start, rel: 0 },
+    events: {
+      onReady: () => { ytReady = true; setRate(rate); },
+      onStateChange: e => { if (e.data === 1) { stopReverse(); yt.setPlaybackRate(rate); say("YouTube video"); } },
+      onPlaybackRateChange: e => { if (!reversing && mode === "youtube") { rate = e.data; $("slider").value = rate; $("custom").value = rate; } },
+      onError: e => say(`YouTube error ${e.data}. The uploader may have disabled embedding.`)
+    }
+  });
+}
+
+async function openStreamable(code) {
+  const mine = reset("file");
+  say("Looking up Streamable…");
+  const res = await fetch(`/api/streamable?id=${encodeURIComponent(code)}`);
+  const data = await res.json();
+  if (mine !== loadId) return;
+  if (!res.ok) throw new Error(data.error || "Streamable lookup failed");
+  playFile(data.url, `Streamable: ${code}`);
+}
+
+async function openLink(text) {
+  let u;
+  try { u = new URL(text.includes("://") ? text : `https://${text}`); }
+  catch { return say("That isn’t a valid link."); }
+  const host = u.hostname.replace(/^(www|m|music)\./, "");
+  const parts = u.pathname.split("/").filter(Boolean);
+  try {
+    if (host === "youtu.be" || host === "youtube.com") {
+      const id = host === "youtu.be" ? parts[0]
+        : u.searchParams.get("v") || (["shorts", "embed", "live"].includes(parts[0]) && parts[1]);
+      if (!/^[\w-]{11}$/.test(id || "")) return say("No video ID in that YouTube link.");
+      const start = parseInt(u.searchParams.get("t") || "0", 10) || 0;
+      await openYouTube(id, start);
+    } else if (host === "streamable.com") {
+      await openStreamable((parts.at(-1) || "").toLowerCase());
+    } else {
+      say("Only YouTube and Streamable links are supported.");
+    }
+  } catch (err) {
+    say(err.message);
+  }
+}
+
+/* ---------- events ---------- */
+$("load").onsubmit = e => { e.preventDefault(); openLink($("url").value.trim()); $("url").blur(); };
+$("pick").onclick = () => $("file").click();
+$("file").onchange = e => { openFile(e.target.files[0]); e.target.value = ""; };
+$("play").onclick = togglePlay;
+$("reverse").onclick = toggleReverse;
+$("slower").onclick = () => step(-1);
+$("reset").onclick = () => setRate(1);
+$("slider").oninput = e => setRate(e.target.valueAsNumber);
+$("custom").onchange = e => setRate(e.target.valueAsNumber);
+video.addEventListener("play", stopReverse);
+video.addEventListener("ratechange", () => { if (mode === "file" && video.playbackRate !== rate && video.src) setRate(video.playbackRate); });
+video.addEventListener("error", () => { if (video.getAttribute("src")) say("The browser can’t play this file (try MP4/H.264 or WebM)."); });
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => { e.preventDefault(); openFile(e.dataTransfer.files[0]); });
+
+// Capture phase, so the native video controls can't swallow shortcuts.
+window.addEventListener("keydown", e => {
+  const key = e.key.toLowerCase();
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && key === "s") { e.preventDefault(); return step(-1); }
+  if (mod || e.altKey || e.target.matches("input:not([type=range])")) return;
+  if (key === " " && e.target.matches("button")) return;
+  const action = { d: () => step(1), r: toggleReverse, " ": togglePlay }[key];
+  if (action) { e.preventDefault(); e.stopPropagation(); action(); }
+}, true);
+
+// Keys pressed inside the YouTube iframe never reach this page, so take focus back.
+setInterval(() => {
+  if (document.activeElement?.tagName === "IFRAME") {
+    document.activeElement.blur();
+    window.focus();
+  }
+}, 300);
+</script>
+</body>
+</html>
