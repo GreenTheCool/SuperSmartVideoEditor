@@ -5,51 +5,118 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Video Viewer</title>
 <style>
-:root{color-scheme:light;--bg:#f4f4f2;--panel:#fff;--text:#18191b;--muted:#5d6066;--line:#d5d6d2;--accent:#1d5bd8;--on:#fff}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111214;--panel:#1a1c1f;--text:#eceef0;--muted:#a2a7ae;--line:#32353a;--accent:#7ba7ff;--on:#0c1220}}
+:root{color-scheme:light;--bg:#f3f4f6;--panel:#fff;--field:#fff;--text:#16181d;--muted:#545964;--line:#d8dbe0;--accent:#4752c4;--on:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1013;--panel:#181a1f;--field:#111317;--text:#eceef2;--muted:#a5abb6;--line:#2d3038;--accent:#98a2ff;--on:#10122a}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
-main{max-width:960px;margin:auto;padding:24px 16px}
-h1{font-size:1.25rem;margin:0 0 16px}
-.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
-input,button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:44px;padding:0 12px}
-button{cursor:pointer}
-button[aria-pressed="true"]{background:var(--accent);color:var(--on);border-color:var(--accent)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-#url{flex:1;min-width:220px}
-#stage{aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden}
-#stage video,#stage iframe{width:100%;height:100%;display:block}
-#slider{flex:1;min-width:160px;padding:0}
-#custom{width:96px}
-#status{color:var(--muted);min-height:1.5em;margin:8px 0}
 [hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1240px;margin:auto;padding:24px 16px}
+h1{font-size:1.35rem;margin:0}
+h2{font-size:1rem;margin:0}
+.muted,label{color:var(--muted);font-size:.875rem}
+header{margin-bottom:20px}
+header p{margin:2px 0 0}
+input,button{font:inherit;color:var(--text);background:var(--field);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px}
+button{cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#load{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+#url{flex:1;min-width:220px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+@media (max-width:900px){.layout{grid-template-columns:minmax(0,1fr)}}
+aside{display:grid;gap:16px}
+.card{display:grid;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card input{width:100%}
+#code{font-family:monospace;user-select:all;word-break:break-all;margin:0}
+#status{color:var(--muted);min-height:1.5em;margin:8px 0}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:0;font-size:.875rem}
+dd{margin:0;color:var(--muted)}
+kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem}
+#stage{position:relative;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
+#stage video,#stage iframe{width:100%;height:100%;display:block}
+#empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:16px;color:#c9ced8;pointer-events:none}
+#stage:not(.empty) #empty,#stage.empty #bar,#stage.embed #bar{display:none}
+#stage:fullscreen{border-radius:0;aspect-ratio:auto}
+#bar{position:absolute;left:0;right:0;bottom:0;padding:0 12px 10px;color:#fff;opacity:0;pointer-events:none;transition:opacity .2s}
+#stage:not(.playing) #bar,#stage.active #bar,#stage.yt:hover #bar,#stage.menu #bar,#stage:has(:focus-visible) #bar{opacity:1;pointer-events:auto}
+@media (hover:none){#bar{opacity:1;pointer-events:auto}}
+@media (prefers-reduced-motion:reduce){#bar{transition:none}}
+#bar #seek{display:block;width:100%;height:16px;min-height:0;padding:0;margin:0 0 6px;accent-color:#f03;cursor:pointer}
+.controls,#menu{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.gap{flex:1}
+#bar button,#time,#bar input[type=number]{background:rgba(0,0,0,.7);color:#fff;border:0;border-radius:999px;min-height:44px}
+#bar button[aria-pressed="true"]{background:#c8002d}
+#bar .round{width:44px;padding:0;display:grid;place-items:center}
+#bar svg{width:22px;height:22px;fill:currentColor}
+#time{display:flex;align-items:center;padding:0 14px;font-variant-numeric:tabular-nums}
+.i-pause,.playing .i-play{display:none}
+.playing .i-pause{display:block}
+#menu{position:absolute;right:12px;bottom:100%;max-width:calc(100% - 24px);padding:8px;border-radius:12px;background:rgba(0,0,0,.88)}
+#custom{width:96px}
 </style>
 </head>
 <body>
 <main>
-  <h1>Video Viewer</h1>
-  <form class="row" id="load">
-    <input id="url" type="text" placeholder="YouTube or Streamable link" aria-label="Video link">
-    <button>Load link</button>
+  <header>
+    <h1>Video Viewer</h1>
+    <p class="muted">YouTube, Streamable, Discord video links, local files and saved codes.</p>
+  </header>
+  <form id="load">
+    <input id="url" type="text" placeholder="Paste a link or code" aria-label="Video link or code">
+    <button class="primary">Load</button>
     <button type="button" id="pick">Open file</button>
     <input type="file" id="file" accept="video/*" hidden>
   </form>
-
-  <div id="stage">
-    <video id="video" controls playsinline></video>
+  <div class="layout">
+    <section>
+      <div id="stage">
+    <video id="video" playsinline></video>
+    <div id="empty"><strong>Drop a video here</strong><span>or paste a link above</span></div>
     <div id="ytWrap" hidden style="height:100%"><div id="yt"></div></div>
+    <div id="embed" hidden style="height:100%"></div>
+    <div id="bar">
+      <div id="menu" hidden>
+        <button id="slower">Slower</button>
+        <input type="range" id="slider" min="0.1" max="4" step="0.05" value="1" aria-label="Speed slider">
+        <input type="number" id="custom" min="0.1" max="16" step="0.05" value="1" aria-label="Custom speed">
+        <button id="reset">1×</button>
+      </div>
+      <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+      <div class="controls">
+        <button id="play" class="round" aria-label="Play or pause"><svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg></button>
+        <button id="mute" class="round" aria-label="Mute or unmute"><svg class="" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zm12-1 1.5-1.5a8 8 0 0 1 0 11L16 16a5 5 0 0 0 0-8z"/></svg></button>
+        <span id="time">0:00 / 0:00</span>
+        <span class="gap"></span>
+        <button id="reverse" aria-pressed="false">Reverse</button>
+        <button id="speed" aria-expanded="false" aria-label="Playback speed">1×</button>
+        <button id="full" class="round" aria-label="Fullscreen"><svg class="" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg></button>
+      </div>
+    </div>
   </div>
-  <p id="status" role="status">Load a link, open a file, or drop a file anywhere.</p>
-
-  <div class="row">
-    <button id="play">Play / Pause</button>
-    <button id="reverse" aria-pressed="false">Reverse</button>
-    <button id="slower">Slower</button>
-    <input type="range" id="slider" min="0.1" max="4" step="0.05" value="1" aria-label="Speed slider">
-    <input type="number" id="custom" min="0.1" max="16" step="0.05" value="1" aria-label="Custom speed">
-    <button id="reset">1×</button>
+      <p id="status" role="status"></p>
+    </section>
+    <aside>
+      <div class="card">
+        <h2>Save a code</h2>
+        <label for="title">Description</label>
+        <input id="title" maxlength="80">
+        <label for="key">Upload key</label>
+        <input id="key" type="password">
+        <button id="save" class="primary">Get code</button>
+        <p id="code" aria-live="polite"></p>
+      </div>
+      <div class="card">
+        <h2>Shortcuts</h2>
+        <dl>
+          <dt><kbd>Ctrl/⌘ S</kbd></dt><dd>Slower</dd>
+          <dt><kbd>D</kbd></dt><dd>Faster</dd>
+          <dt><kbd>R</kbd></dt><dd>Reverse</dd>
+          <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
+        </dl>
+      </div>
+    </aside>
   </div>
-  <p style="color:var(--muted)">Ctrl/⌘+S slower · D faster · R reverse · Space play/pause</p>
 </main>
 
 <script>
@@ -62,13 +129,16 @@ let rate = 1;
 let reversing = false;
 let generation = 0;     // invalidates stale reverse loops
 let loadId = 0;         // invalidates stale async loads
+let current = null;     // the unsaved video, if any
 let yt = null, ytReady = false, ytTimer = 0, objectUrl = null, apiPromise = null;
 
 const say = msg => $("status").textContent = msg;
+const NO_CONTROL = "Use the Streamable player’s own controls; speed and reverse are unavailable for this embed.";
 
 /* ---------- speed ---------- */
 function setRate(value) {
   if (!Number.isFinite(value)) return;
+  if (mode === "embed") return say(NO_CONTROL);
   let next = Math.min(16, Math.max(0.1, value));
   if (mode === "youtube" && ytReady) {
     const allowed = yt.getAvailablePlaybackRates();
@@ -86,6 +156,7 @@ function setRate(value) {
 }
 
 function step(dir) {
+  if (mode === "embed") return say(NO_CONTROL);
   let list = LADDER;
   if (mode === "youtube" && ytReady && !reversing) list = yt.getAvailablePlaybackRates();
   const next = dir < 0
@@ -108,6 +179,7 @@ function stopReverse() {
 }
 
 function startReverse() {
+  if (mode === "embed") return say(NO_CONTROL);
   if (mode === "file" ? !video.duration : !ytReady) return say("Load a video first.");
   reversing = true;
   const mine = ++generation;
@@ -149,6 +221,7 @@ const toggleReverse = () => reversing ? stopReverse() : startReverse();
 
 function togglePlay() {
   if (reversing) return stopReverse();
+  if (mode === "embed") return say(NO_CONTROL);
   if (mode === "youtube") {
     if (ytReady) yt.getPlayerState() === 1 ? yt.pauseVideo() : yt.playVideo();
   } else if (video.src) {
@@ -159,6 +232,8 @@ function togglePlay() {
 /* ---------- sources ---------- */
 function reset(nextMode) {
   stopReverse();
+  current = null;
+  $("title").value = $("code").textContent = "";
   mode = nextMode;
   video.pause();
   video.removeAttribute("src");
@@ -166,7 +241,9 @@ function reset(nextMode) {
   if (ytReady) yt.stopVideo();
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = null;
-  video.hidden = mode === "youtube";
+  video.hidden = mode !== "file";
+  $("embed").hidden = mode !== "embed";
+  $("embed").replaceChildren();
   $("ytWrap").hidden = mode !== "youtube";
   return ++loadId;
 }
@@ -183,6 +260,8 @@ function openFile(file) {
   reset("file");
   objectUrl = URL.createObjectURL(file);
   playFile(objectUrl, file.name);
+  current = { type: "fl", file };
+  $("title").value = file.name.replace(/\.[^.]+$/, "");
 }
 
 function loadApi() {
@@ -197,6 +276,7 @@ function loadApi() {
 
 async function openYouTube(id, start) {
   const mine = reset("youtube");
+  current = { type: "yt", src: id };
   say("Loading YouTube…");
   await loadApi();
   if (mine !== loadId) return;
@@ -206,7 +286,7 @@ async function openYouTube(id, start) {
   }
   yt = new YT.Player("yt", {
     width: "100%", height: "100%", videoId: id,
-    playerVars: { autoplay: 1, start, rel: 0 },
+    playerVars: { autoplay: 1, start, rel: 0, controls: 0, disablekb: 1 },
     events: {
       onReady: () => { ytReady = true; setRate(rate); },
       onStateChange: e => { if (e.data === 1) { stopReverse(); yt.setPlaybackRate(rate); say("YouTube video"); } },
@@ -223,10 +303,62 @@ async function openStreamable(code) {
   const data = await res.json();
   if (mine !== loadId) return;
   if (!res.ok) throw new Error(data.error || "Streamable lookup failed");
+  if (data.embed) {
+    reset("embed");
+    const frame = document.createElement("iframe");
+    frame.src = data.embed;
+    frame.title = "Streamable player";
+    frame.allow = "autoplay; fullscreen";
+    frame.style.border = "0";
+    $("embed").append(frame);
+    current = { type: "st", src: code };
+    return say(NO_CONTROL);
+  }
+  current = { type: "st", src: code };
   playFile(data.url, `Streamable: ${code}`);
 }
 
+async function openCode(code) {
+  const mine = ++loadId;
+  try {
+    const res = await fetch(`/api/code?c=${encodeURIComponent(code)}`);
+    const data = await res.json();
+    if (mine !== loadId) return;
+    if (!res.ok) return say(data.error);
+    if (data.type === "yt") await openYouTube(data.src, 0);
+    else if (data.type === "st") await openStreamable(data.src);
+    else { reset("file"); playFile(`/media/${data.code}`, data.title); }
+    current = null;
+    $("title").value = data.title;
+    $("code").textContent = data.code;
+  } catch (err) {
+    say(err.message);
+  }
+}
+
+async function save() {
+  const item = current;
+  if (!item) return say($("code").textContent ? "This video already has a code." : "Load a video first.");
+  const query = new URLSearchParams({ type: item.type, title: $("title").value, src: item.src || "", ext: item.file?.name.split(".").pop() || "" });
+  $("save").disabled = true;
+  say("Saving…");
+  try {
+    const res = await fetch(`/api/save?${query}`, { method: "POST", body: item.file, headers: { "X-Upload-Key": $("key").value } });
+    const data = await res.json();
+    if (!res.ok) return say(data.error);
+    if (current !== item) return;
+    $("code").textContent = data.code;
+    $("title").value = data.title;
+    say("Saved. Enter this code to open the video again.");
+  } catch {
+    say("Save failed. The file may be too large, or the connection dropped.");
+  } finally {
+    $("save").disabled = false;
+  }
+}
+
 async function openLink(text) {
+  if (/^(yt|st|fl|dc)-[a-z0-9-]+$/i.test(text)) return openCode(text.toLowerCase());
   let u;
   try { u = new URL(text.includes("://") ? text : `https://${text}`); }
   catch { return say("That isn’t a valid link."); }
@@ -239,15 +371,74 @@ async function openLink(text) {
       if (!/^[\w-]{11}$/.test(id || "")) return say("No video ID in that YouTube link.");
       const start = parseInt(u.searchParams.get("t") || "0", 10) || 0;
       await openYouTube(id, start);
+    } else if (host === "cdn.discordapp.com" || host === "media.discordapp.net") {
+      if (parts[0] !== "attachments" || !/\.(mp4|mov|webm|ogv)$/i.test(u.pathname)) return say("That Discord link isn’t a video attachment.");
+      u.protocol = "https:";
+      u.hostname = "cdn.discordapp.com";
+      reset("file");
+      playFile(u.href, "Discord video. Get a code to keep it after the link expires.");
+      current = { type: "dc", src: u.href };
+      $("title").value = parts.at(-1).replace(/\.[^.]+$/, "");
+    } else if (host === "discord.com" || host === "discord.gg") {
+      say("Copy the link from the video itself, not from the message or server.");
     } else if (host === "streamable.com") {
       await openStreamable((parts.at(-1) || "").toLowerCase());
     } else {
-      say("Only YouTube and Streamable links are supported.");
+      say("Use a YouTube, Streamable or Discord video link.");
     }
   } catch (err) {
     say(err.message);
   }
 }
+
+/* ---------- player bar ---------- */
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const position = () => mode === "youtube" && ytReady
+  ? [yt.getCurrentTime() || 0, yt.getDuration() || 0]
+  : [video.currentTime || 0, video.duration || 0];
+
+setInterval(() => {
+  const [now, total] = position();
+  $("seek").value = total ? (now / total) * 1000 : 0;
+  $("time").textContent = `${clock(now)} / ${clock(total)}`;
+}, 250);
+
+$("seek").oninput = e => {
+  stopReverse();
+  const t = (e.target.value / 1000) * position()[1];
+  if (mode === "youtube" && ytReady) yt.seekTo(t, true);
+  else if (mode === "file" && video.duration) video.currentTime = t;
+};
+$("mute").onclick = () => {
+  if (mode === "youtube" && ytReady) yt.isMuted() ? yt.unMute() : yt.mute();
+  else video.muted = !video.muted;
+};
+video.onclick = togglePlay;
+$("save").onclick = save;
+
+/* ---------- overlay ---------- */
+let idle = 0;
+$("stage").onpointermove = () => {
+  $("stage").classList.add("active");
+  clearTimeout(idle);
+  idle = setTimeout(() => $("stage").classList.remove("active"), 2500);
+};
+$("speed").onclick = () => {
+  const open = $("menu").hidden;
+  $("menu").hidden = !open;
+  $("speed").setAttribute("aria-expanded", open);
+  $("stage").classList.toggle("menu", open);
+};
+setInterval(() => {
+  const playing = reversing || (mode === "youtube" ? ytReady && yt.getPlayerState() === 1 : !video.paused);
+  const c = $("stage").classList;
+  c.toggle("playing", playing);
+  c.toggle("empty", mode === "file" && !video.getAttribute("src"));
+  c.toggle("yt", mode === "youtube");
+  c.toggle("embed", mode === "embed");
+  $("speed").textContent = `${+rate.toFixed(2)}×`;
+}, 200);
+$("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : $("stage").requestFullscreen?.();
 
 /* ---------- events ---------- */
 $("load").onsubmit = e => { e.preventDefault(); openLink($("url").value.trim()); $("url").blur(); };
@@ -261,7 +452,7 @@ $("slider").oninput = e => setRate(e.target.valueAsNumber);
 $("custom").onchange = e => setRate(e.target.valueAsNumber);
 video.addEventListener("play", stopReverse);
 video.addEventListener("ratechange", () => { if (mode === "file" && video.playbackRate !== rate && video.src) setRate(video.playbackRate); });
-video.addEventListener("error", () => { if (video.getAttribute("src")) say("The browser can’t play this file (try MP4/H.264 or WebM)."); });
+video.addEventListener("error", () => { if (video.getAttribute("src")) say(current?.type === "dc" ? "Discord link expired or unsupported. Copy a fresh one." : "The browser can’t play this file (try MP4/H.264 or WebM)."); });
 document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", e => { e.preventDefault(); openFile(e.dataTransfer.files[0]); });
 
