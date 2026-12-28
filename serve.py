@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+"""Local: python serve.py  |  Hosted: set PORT (or use the Dockerfile)."""
 import hashlib
 import hmac
 import json
@@ -128,13 +130,13 @@ def num(value, lo, hi):
     return min(hi, max(lo, value))
 
 
-def tween(keys, values, ease):
+def tween(keys, values, eases):
     """ffmpeg expression for one property over time."""
     expr = str(values[-1])
     for i in range(len(keys) - 1, 0, -1):
         t0, t1, a, b = keys[i - 1], keys[i], values[i - 1], values[i]
         p = f"((t-{t0:.3f})/{max(t1 - t0, 0.001):.3f})"
-        p = {"smooth": f"({p}*{p}*(3-2*{p}))", "hold": "0"}.get(ease, p)
+        p = {"smooth": f"({p}*{p}*(3-2*{p}))", "hold": "0"}.get(eases[i - 1], p)
         expr = f"if(lt(t,{t1:.3f}),{a}+({b - a})*{p},{expr})"
     return f"if(lt(t,{keys[0]:.3f}),{values[0]},{expr})"
 
@@ -147,9 +149,11 @@ def filter_graph(job):
         raise ValueError("Use 1 to 10 boxes")
     graph = [f"[0:v:0]setpts=PTS-STARTPTS,scale={width}:{height},setsar=1[v0]"]
     for n, box in enumerate(boxes):
-        keys = sorted(box["keys"][:50], key=lambda k: float(k["t"]))
+        keys = sorted(box["keys"], key=lambda k: float(k["t"]))
+        if not 0 < len(keys) <= 50:
+            raise ValueError("Use 1 to 50 keyframes per box")
         times = [num(k["t"], 0, 1e6) for k in keys]
-        ease = box.get("ease")
+        ease = [k.get("ease") for k in keys]
         # Pad each side so rounding never exposes an edge.
         x = [math.floor(num(k["x"], 0, 1) * width) - 2 for k in keys]
         y = [math.floor(num(k["y"], 0, 1) * height) - 2 for k in keys]
