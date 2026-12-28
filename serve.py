@@ -1,8 +1,11 @@
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -111,6 +114,65 @@ def lookup(code):
     return src
 
 
+BUSY = threading.Semaphore(1)  # one export at a time
+
+
+def looks_like_video(head):
+    return head[4:8] in (b"ftyp", b"moov") or head[:4] in (b"\x1aE\xdf\xa3", b"OggS")
+
+
+def num(value, lo, hi):
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError("bad number")
+    return min(hi, max(lo, value))
+
+
+def tween(keys, values, ease):
+    """ffmpeg expression for one property over time."""
+    expr = str(values[-1])
+    for i in range(len(keys) - 1, 0, -1):
+        t0, t1, a, b = keys[i - 1], keys[i], values[i - 1], values[i]
+        p = f"((t-{t0:.3f})/{max(t1 - t0, 0.001):.3f})"
+        p = {"smooth": f"({p}*{p}*(3-2*{p}))", "hold": "0"}.get(ease, p)
+        expr = f"if(lt(t,{t1:.3f}),{a}+({b - a})*{p},{expr})"
+    return f"if(lt(t,{keys[0]:.3f}),{values[0]},{expr})"
+
+
+def filter_graph(job):
+    width = int(num(job["width"], 16, 3840)) // 2 * 2
+    height = int(num(job["height"], 16, 3840)) // 2 * 2
+    boxes = job["boxes"]
+    if not 0 < len(boxes) <= 10:
+        raise ValueError("Use 1 to 10 boxes")
+    graph = [f"[0:v:0]setpts=PTS-STARTPTS,scale={width}:{height},setsar=1[v0]"]
+    for n, box in enumerate(boxes):
+        keys = sorted(box["keys"][:50], key=lambda k: float(k["t"]))
+        times = [num(k["t"], 0, 1e6) for k in keys]
+        ease = box.get("ease")
+        # Pad each side so rounding never exposes an edge.
+        x = [math.floor(num(k["x"], 0, 1) * width) - 2 for k in keys]
+        y = [math.floor(num(k["y"], 0, 1) * height) - 2 for k in keys]
+        w = [math.ceil(num(k["w"], 0, 1) * width) + 6 for k in keys]
+        h = [math.ceil(num(k["h"], 0, 1) * height) + 6 for k in keys]
+        start, end = num(box["start"], 0, 1e9), num(box["end"], 0, 1e9)
+        graph.append(f"color=c=black:s=16x16:r=60,scale=w='{tween(times, w, ease)}':h='{tween(times, h, ease)}':eval=frame[b{n}]")
+        graph.append(f"[v{n}][b{n}]overlay=x='{tween(times, x, ease)}':y='{tween(times, y, ease)}':shortest=1:"
+                     f"enable='between(t,{start:.3f},{end:.3f})'[v{n + 1}]")
+    return ";".join(graph), f"[v{len(boxes)}]"
+
+
+def render(source, job, out):
+    graph, label = filter_graph(job)
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-i", str(source),
+         "-filter_complex", graph, "-map", label, "-map", "0:a:0?", "-map_metadata", "-1",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-movflags", "+faststart", str(out)],
+        check=True, timeout=600, capture_output=True,
+    )
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 30  # drop stalled connections
 
@@ -158,15 +220,65 @@ class Handler(BaseHTTPRequestHandler):
             self.log_error("Discord download failed: %r", e)
             raise Rejected("Could not download it. The Discord link may have expired.")
 
+    def allowed(self):
+        given = self.headers.get("X-Upload-Key", "").encode()
+        # A public server with no key set refuses all uploads.
+        return hmac.compare_digest(given, KEY.encode()) if KEY else HOST == "127.0.0.1"
+
+    def export(self, length):
+        if not 0 < length <= MAX_FILE + 65536:
+            return self.send(413, {"error": "Video is too large"})
+        error = None
+        if not self.allowed():
+            error = (403, "Wrong or missing upload key")
+        elif not shutil.which("ffmpeg"):
+            error = (501, "ffmpeg is not installed on the server")
+        elif not BUSY.acquire(blocking=False):
+            error = (429, "Another export is running, try again shortly")
+        if error:
+            self.drain(length)
+            return self.send(error[0], {"error": error[1]})
+        try:
+            with tempfile.TemporaryDirectory(dir=DATA) as tmp:
+                size = int(num(self.headers.get("X-Edit-Length"), 2, min(length, 65536)))
+                job = json.loads(self.rfile.read(size))
+                source, out, left = Path(tmp, "in"), Path(tmp, "out.mp4"), length - size
+                if left:
+                    with source.open("wb") as f:
+                        while left and (chunk := self.rfile.read(min(left, 65536))):
+                            f.write(chunk)
+                            left -= len(chunk)
+                else:
+                    source = MEDIA / codes[job["code"]]["file"]
+                with source.open("rb") as f:
+                    if left or not looks_like_video(f.read(12)):
+                        raise ValueError("Not a complete video file")
+                render(source, job, out)
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(out.stat().st_size))
+                self.end_headers()
+                with out.open("rb") as f:
+                    shutil.copyfileobj(f, self.wfile)
+        except subprocess.CalledProcessError as e:
+            self.log_error("ffmpeg: %s", e.stderr[-2000:])
+            self.send(500, {"error": "ffmpeg could not export this video (see server log)"})
+        except subprocess.TimeoutExpired:
+            self.send(500, {"error": "Export took too long"})
+        except (ValueError, KeyError, TypeError) as e:
+            self.send(400, {"error": f"Bad export request: {e}"})
+        finally:
+            BUSY.release()
+
     def do_POST(self):
         url = urlparse(self.path)
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         length = int(self.headers.get("Content-Length") or 0)
+        if url.path == "/api/export":
+            return self.export(length)
         if url.path != "/api/save" or not 0 <= length <= MAX_FILE:
             return self.send(413 if length > MAX_FILE else 404, {"error": "Rejected (too large?)"})
-        given = self.headers.get("X-Upload-Key", "").encode()
-        # A public server with no key set refuses all saves.
-        if not (hmac.compare_digest(given, KEY.encode()) if KEY else HOST == "127.0.0.1"):
+        if not self.allowed():
             self.drain(length)
             return self.send(403, {"error": "Wrong or missing upload key"})
         kind, src = query.get("type"), query.get("src", "")
