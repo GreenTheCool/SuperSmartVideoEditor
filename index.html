@@ -721,29 +721,83 @@ $("del").onclick = () => {
   requestAnimationFrame(draw);
 })();
 
+const MEDIABUNNY = "https://cdn.jsdelivr.net/npm/mediabunny@1.66.7/dist/bundles/mediabunny.min.mjs";
+
+// Everything runs in this browser; nothing is uploaded.
 $("export").onclick = async () => {
   const file = current?.type === "fl" ? current.file : null;
-  const code = $("code").textContent;
   if (!boxes.length) return say("Add a black box first.");
-  if (!file && !/^(fl|dc)-/.test(code)) return say("Press Get code first so the server has this video.");
-  const job = JSON.stringify({
-    code, width: video.videoWidth, height: video.videoHeight,
-    boxes: boxes.map(b => ({ start: b.start, end: b.end >= video.duration - 0.1 ? 1e9 : b.end, keys: b.keys })),
-  });
-  const body = new Blob(file ? [job, file] : [job]);
+  if (!file) return say("Export needs the video opened with Open file (download Discord videos first).");
+  if (!window.VideoEncoder) return say("This browser can’t export. Use a current Chrome or Edge.");
+  const end = video.duration;
+  const edits = boxes.map(b => ({
+    start: b.start <= 0.05 ? -Infinity : b.start,
+    end: b.end >= end - 0.1 ? Infinity : b.end,
+    keys: b.keys.map(k => ({ ...k })),
+  }));
+  let writable = null;
   $("export").disabled = true;
-  say("Exporting… keep this tab open.");
   try {
-    const res = await fetch("/api/export", { method: "POST", body, headers: { "X-Upload-Key": $("key").value, "X-Edit-Length": new Blob([job]).size } });
-    if (!res.ok) return say((await res.json().catch(() => ({}))).error || `Export failed: the host returned HTTP ${res.status}.`);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(await res.blob());
-    a.download = "censored.mp4";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    say("Exported. Watch the whole file before posting it.");
-  } catch {
-    say("Export failed. The connection dropped or the file is too large.");
+    // Ask where to save first: this must happen directly after the click.
+    if (window.showSaveFilePicker) {
+      const handle = await showSaveFilePicker({ suggestedName: "censored.mp4", types: [{ accept: { "video/mp4": [".mp4"] } }] });
+      writable = await handle.createWritable();
+    }
+    say("Loading the exporter…");
+    const { Input, Output, Conversion, ALL_FORMATS, BlobSource, BufferTarget, StreamTarget, Mp4OutputFormat, Quality } = await import(MEDIABUNNY);
+    const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+    const track = await input.getPrimaryVideoTrack();
+    const width = (await track.getDisplayWidth()) & ~1;
+    const height = (await track.getDisplayHeight()) & ~1;
+    const output = new Output({
+      format: new Mp4OutputFormat(),
+      target: writable ? new StreamTarget(writable, { chunked: true }) : new BufferTarget(),
+    });
+    let ctx;
+    const conversion = await Conversion.init({
+      input,
+      output,
+      tracks: "primary",
+      tags: {},
+      video: {
+        width, height, fit: "fill",
+        codec: "avc",
+        quality: new Quality("high"),
+        forceTranscode: true, // never copy frames: copied frames would be uncensored
+        allowTransformationMetadata: false,
+        process: sample => {
+          ctx ??= new OffscreenCanvas(width, height).getContext("2d", { alpha: false });
+          sample.draw(ctx, 0, 0, width, height);
+          ctx.fillStyle = "#000";
+          const t = sample.timestamp;
+          for (const box of edits) {
+            if (t < box.start || t > box.end) continue;
+            const g = boxAt(box, t);
+            const x = Math.floor(g.x * width) - 2, y = Math.floor(g.y * height) - 2;
+            ctx.fillRect(x, y, Math.ceil(g.w * width) + 5, Math.ceil(g.h * height) + 5);
+          }
+          return ctx.canvas;
+        },
+      },
+    });
+    const dropped = conversion.discardedTracks;
+    if (!conversion.isValid || !conversion.utilizedTracks.some(t => t.isVideoTrack())) {
+      throw new Error(`this browser can’t convert the video (${dropped.map(d => d.reason).join(", ") || "unsupported"})`);
+    }
+    const silent = dropped.some(d => d.track.isAudioTrack());
+    conversion.onProgress = p => say(`Exporting ${Math.floor(p * 100)}%. Keep this tab visible.`);
+    await conversion.execute();
+    if (!writable) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([output.target.buffer], { type: "video/mp4" }));
+      a.download = "censored.mp4";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    say(silent ? "Exported WITHOUT audio: this browser couldn’t convert it." : "Exported. Watch the whole file before posting it.");
+  } catch (err) {
+    await writable?.abort().catch(() => {});
+    say(err.name === "AbortError" ? "Export cancelled." : `Export failed: ${err.message}`);
   } finally {
     $("export").disabled = false;
   }
