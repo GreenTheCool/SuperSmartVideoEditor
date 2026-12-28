@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-"""Local: python serve.py  |  Hosted: set PORT (or use the Dockerfile)."""
 import hashlib
 import hmac
 import json
@@ -116,6 +114,7 @@ def lookup(code):
     return src
 
 
+MAX_JOB = 16 << 20  # box and keyframe data, roughly 150,000 keyframes
 BUSY = threading.Semaphore(1)  # one export at a time
 
 
@@ -131,27 +130,39 @@ def num(value, lo, hi):
 
 
 def tween(keys, values, eases):
-    """ffmpeg expression for one property over time."""
-    expr = str(values[-1])
-    for i in range(len(keys) - 1, 0, -1):
+    """ffmpeg expression for one property over time.
+
+    A balanced tree of if()s keeps nesting shallow with any number of keyframes.
+    """
+    bounds, pieces = [keys[0]], [str(values[0])]
+    for i in range(1, len(keys)):
         t0, t1, a, b = keys[i - 1], keys[i], values[i - 1], values[i]
         p = f"((t-{t0:.3f})/{max(t1 - t0, 0.001):.3f})"
         p = {"smooth": f"({p}*{p}*(3-2*{p}))", "hold": "0"}.get(eases[i - 1], p)
-        expr = f"if(lt(t,{t1:.3f}),{a}+({b - a})*{p},{expr})"
-    return f"if(lt(t,{keys[0]:.3f}),{values[0]},{expr})"
+        bounds.append(t1)
+        pieces.append(f"{a}+({b - a})*{p}")
+    pieces.append(str(values[-1]))
+
+    def node(lo, hi):
+        if lo == hi:
+            return pieces[lo]
+        mid = (lo + hi) // 2
+        return f"if(lt(t,{bounds[mid]:.3f}),{node(lo, mid)},{node(mid + 1, hi)})"
+
+    return node(0, len(pieces) - 1)
 
 
 def filter_graph(job):
     width = int(num(job["width"], 16, 3840)) // 2 * 2
     height = int(num(job["height"], 16, 3840)) // 2 * 2
     boxes = job["boxes"]
-    if not 0 < len(boxes) <= 10:
-        raise ValueError("Use 1 to 10 boxes")
+    if not boxes:
+        raise ValueError("Add a box first")
     graph = [f"[0:v:0]setpts=PTS-STARTPTS,scale={width}:{height},setsar=1[v0]"]
     for n, box in enumerate(boxes):
         keys = sorted(box["keys"], key=lambda k: float(k["t"]))
-        if not 0 < len(keys) <= 50:
-            raise ValueError("Use 1 to 50 keyframes per box")
+        if not keys:
+            raise ValueError("A box has no keyframes")
         times = [num(k["t"], 0, 1e6) for k in keys]
         ease = [k.get("ease") for k in keys]
         # Pad each side so rounding never exposes an edge.
@@ -168,13 +179,27 @@ def filter_graph(job):
 
 def render(source, job, out):
     graph, label = filter_graph(job)
-    subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-i", str(source),
-         "-filter_complex", graph, "-map", label, "-map", "0:a:0?", "-map_metadata", "-1",
+    # Big graphs exceed the OS argument limit, so they go through a file.
+    script = Path(out).with_suffix(".filter")
+    script.write_text(graph)
+
+    def run(flag, value):
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-i", str(source),
+             flag, value, "-map", label, "-map", "0:a:0?", "-map_metadata", "-1",
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-movflags", "+faststart", str(out)],
-        check=True, timeout=600, capture_output=True,
-    )
+             "-c:a", "aac", "-movflags", "+faststart", "-y", str(out)],
+            check=True, timeout=600, capture_output=True,
+        )
+
+    if len(graph) < 100_000:
+        return run("-filter_complex", graph)
+    try:
+        run("-/filter_complex", str(script))  # ffmpeg 7+
+    except subprocess.CalledProcessError as e:
+        if b"Unrecognized option" not in e.stderr:
+            raise
+        run("-filter_complex_script", str(script))  # ffmpeg 6 and older
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -230,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(given, KEY.encode()) if KEY else HOST == "127.0.0.1"
 
     def export(self, length):
-        if not 0 < length <= MAX_FILE + 65536:
+        if not 0 < length <= MAX_FILE + MAX_JOB:
             return self.send(413, {"error": "Video is too large"})
         error = None
         if not self.allowed():
@@ -244,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(error[0], {"error": error[1]})
         try:
             with tempfile.TemporaryDirectory(dir=DATA) as tmp:
-                size = int(num(self.headers.get("X-Edit-Length"), 2, min(length, 65536)))
+                size = int(num(self.headers.get("X-Edit-Length"), 2, min(length, MAX_JOB)))
                 job = json.loads(self.rfile.read(size))
                 source, out, left = Path(tmp, "in"), Path(tmp, "out.mp4"), length - size
                 if left:
