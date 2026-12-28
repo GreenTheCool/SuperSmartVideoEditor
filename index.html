@@ -140,6 +140,10 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem
         <label for="ease">Tween from the current keyframe</label>
         <select id="ease"><option value="linear">Linear</option><option value="smooth">Smooth</option><option value="hold">Hold (jump)</option></select>
         <p id="info" class="muted">Seek, then drag the box or press K. Repeat for as many keyframes as you need.</p>
+        <div class="pair">
+          <button id="import">Import JSON</button><button id="savejson">Save JSON</button>
+        </div>
+        <input type="file" id="jsonfile" accept=".json,application/json" hidden>
         <button id="export" class="primary">Export MP4</button>
       </div>
       <div class="card">
@@ -590,10 +594,14 @@ $("add").onclick = () => {
   if (!Number.isFinite(video.duration)) return say("This video has no known length. Convert it to MP4 first.");
   stopReverse();
   video.pause();
+  addBox(0, video.duration, [{ t: video.currentTime, x: 0.4, y: 0.4, w: 0.2, h: 0.15, ease: "linear" }]);
+};
+
+function addBox(start, end, keys) {
   const el = document.createElement("div");
   el.className = "box";
   el.append(document.createElement("i"));
-  const box = { el, start: 0, end: video.duration, keys: [{ t: video.currentTime, x: 0.4, y: 0.4, w: 0.2, h: 0.15, ease: "linear" }] };
+  const box = { el, start, end, keys };
   el.onpointerdown = down => {
     down.preventDefault();
     stopReverse();
@@ -613,7 +621,65 @@ $("add").onclick = () => {
   boxes.push(box);
   $("layer").append(el);
   select(box);
+}
+
+async function importEdits(file) {
+  if (!file) return;
+  if (mode !== "file" || !video.videoWidth || !Number.isFinite(video.duration)) return say("Load the video first, then import its JSON.");
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+    const valid = Array.isArray(data.boxes) && data.boxes.length && data.boxes.every(b =>
+      Number.isFinite(b.start) && Number.isFinite(b.end) && Array.isArray(b.keys) && b.keys.length &&
+      b.keys.every(k => ["t", "x", "y", "w", "h"].every(n => Number.isFinite(k[n]))));
+    if (!valid) throw new Error();
+  } catch {
+    return say("That isn’t a valid edits JSON file.");
+  }
+  if (boxes.length && !confirm("Replace the boxes you have now?")) return;
+  stopReverse();
+  video.pause();
+  boxes = [];
+  selected = null;
+  $("layer").replaceChildren();
+  for (const b of data.boxes) {
+    const keys = b.keys.map(({ t, x, y, w, h, ease }) => ({ t, x, y, w, h, ease: Object.hasOwn(EASE, ease) ? ease : "linear" }));
+    addBox(clamp(b.start, 0, video.duration), clamp(b.end, 0, video.duration), keys.sort((a, c) => a.t - c.t));
+  }
+  const differs = data.width && Math.abs(data.width / data.height - video.videoWidth / video.videoHeight) > 0.01;
+  say(differs ? "Imported, but this video has a different shape. Check every box." : `Imported ${boxes.length} box(es).`);
+}
+$("import").onclick = () => $("jsonfile").click();
+$("jsonfile").onchange = e => { importEdits(e.target.files[0]); e.target.value = ""; };
+$("savejson").onclick = () => {
+  if (!boxes.length) return say("There are no boxes to save.");
+  const data = {
+    width: video.videoWidth, height: video.videoHeight,
+    boxes: boxes.map(({ el, ...b }) => ({ ...b, end: b.end >= video.duration - 0.1 ? 1e9 : b.end })),
+  };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
+  a.download = "edits.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 };
+
+/* Autosave, so a crash or reload never loses edits. */
+const editKey = () => `edits:${video.videoWidth}x${video.videoHeight}:${video.duration.toFixed(2)}`;
+setInterval(() => {
+  if (mode !== "file" || !boxes.length) return;
+  try { localStorage.setItem(editKey(), JSON.stringify(boxes.map(({ el, ...b }) => b))); }
+  catch { say("Autosave is full or blocked. Don’t close this tab."); }
+}, 2000);
+video.addEventListener("loadedmetadata", () => {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(editKey())); } catch {}
+  if (!boxes.length && saved?.length) {
+    saved.forEach(b => addBox(b.start, b.end, b.keys));
+    say("Restored your earlier edits.");
+  }
+});
+window.addEventListener("beforeunload", e => { if (boxes.length) e.preventDefault(); });
 $("from").onclick = () => { if (selected) selected.start = Math.min(video.currentTime, selected.end); };
 $("until").onclick = () => { if (selected) selected.end = Math.max(video.currentTime, selected.start); };
 $("ease").onchange = e => { if (selected) segment(selected, video.currentTime).ease = e.target.value; e.target.blur(); };
@@ -628,6 +694,7 @@ $("del").onclick = () => {
   if (!selected) return;
   selected.el.remove();
   boxes = boxes.filter(b => b !== selected);
+  if (!boxes.length) localStorage.removeItem(editKey());
   select(boxes.at(-1) ?? null);
 };
 
@@ -668,7 +735,7 @@ $("export").onclick = async () => {
   say("Exporting… keep this tab open.");
   try {
     const res = await fetch("/api/export", { method: "POST", body, headers: { "X-Upload-Key": $("key").value, "X-Edit-Length": new Blob([job]).size } });
-    if (!res.ok) return say((await res.json()).error);
+    if (!res.ok) return say((await res.json().catch(() => ({}))).error || `Export failed: the host returned HTTP ${res.status}.`);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(await res.blob());
     a.download = "censored.mp4";
@@ -696,7 +763,7 @@ video.addEventListener("play", stopReverse);
 video.addEventListener("ratechange", () => { if (mode === "file" && video.playbackRate !== rate && video.src) setRate(video.playbackRate); });
 video.addEventListener("error", () => { if (video.getAttribute("src")) say(current?.type === "dc" ? "Discord link expired or unsupported. Copy a fresh one." : "The browser can’t play this file (try MP4/H.264 or WebM)."); });
 document.addEventListener("dragover", e => e.preventDefault());
-document.addEventListener("drop", e => { e.preventDefault(); openFile(e.dataTransfer.files[0]); });
+document.addEventListener("drop", e => { e.preventDefault(); const f = e.dataTransfer.files[0]; f?.name.endsWith(".json") ? importEdits(f) : openFile(f); });
 
 // Capture phase, so the native video controls can't swallow shortcuts.
 window.addEventListener("keydown", e => {
