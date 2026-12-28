@@ -526,7 +526,6 @@ function setKey(box, { x, y, w, h }) {
   const t = video.currentTime;
   const key = keyAt(box, t);
   if (key) Object.assign(key, { x, y, w, h });
-  else if (box.keys.length >= 50) return say("50 keyframes per box is the limit.");
   else box.keys.push({ t, x, y, w, h, ease: segment(box, t).ease });
   box.keys.sort((a, b) => a.t - b.t);
 }
