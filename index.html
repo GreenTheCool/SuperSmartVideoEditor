@@ -52,8 +52,24 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem
 #time{display:flex;align-items:center;padding:0 14px;font-variant-numeric:tabular-nums}
 .i-pause,.playing .i-play{display:none}
 .playing .i-pause{display:block}
-#menu{position:absolute;right:12px;bottom:100%;max-width:calc(100% - 24px);padding:8px;border-radius:12px;background:rgba(0,0,0,.88)}
+#menu{flex-wrap:nowrap;margin-bottom:6px}
+#slider{flex:1;min-width:60px;min-height:0;padding:0;accent-color:#f03}
+#volume{width:90px;min-height:0;padding:0;accent-color:#fff}
+.i-off,#mute.off .i-vol{display:none}
+#mute.off .i-off{display:block}
+#bar #mute[aria-pressed="true"]{background:rgba(0,0,0,.7)}
 #custom{width:96px}
+#layer{position:absolute;pointer-events:none}
+.box{position:absolute;background:#000;outline:1px solid #888;pointer-events:auto;cursor:move;touch-action:none}
+.box.sel{outline:2px solid #ffd400}
+.box.out{background:transparent;outline-style:dashed}
+.box i{display:none;position:absolute;right:0;bottom:0;width:20px;height:20px;background:#ffd400;cursor:nwse-resize}
+.box.sel i{display:block}
+#stage.editing{aspect-ratio:auto}
+#stage.editing video{height:auto;aspect-ratio:16/9}
+#stage.editing #bar{position:static;opacity:1;pointer-events:auto;padding-top:6px;background:#111}
+.card select{font:inherit;color:var(--text);background:var(--field);border:1px solid var(--line);border-radius:8px;min-height:44px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 </style>
 </head>
 <body>
@@ -72,11 +88,12 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem
     <section>
       <div id="stage">
     <video id="video" playsinline></video>
+    <div id="layer" hidden></div>
     <div id="empty"><strong>Drop a video here</strong><span>or paste a link above</span></div>
     <div id="ytWrap" hidden style="height:100%"><div id="yt"></div></div>
     <div id="embed" hidden style="height:100%"></div>
     <div id="bar">
-      <div id="menu" hidden>
+      <div id="menu">
         <button id="slower">Slower</button>
         <input type="range" id="slider" min="0.1" max="4" step="0.05" value="1" aria-label="Speed slider">
         <input type="number" id="custom" min="0.1" max="16" step="0.05" value="1" aria-label="Custom speed">
@@ -85,11 +102,11 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem
       <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
       <div class="controls">
         <button id="play" class="round" aria-label="Play or pause"><svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg></button>
-        <button id="mute" class="round" aria-label="Mute or unmute"><svg class="" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zm12-1 1.5-1.5a8 8 0 0 1 0 11L16 16a5 5 0 0 0 0-8z"/></svg></button>
+        <button id="mute" class="round" aria-label="Mute or unmute"><svg class="i-vol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zm12-1 1.5-1.5a8 8 0 0 1 0 11L16 16a5 5 0 0 0 0-8z"/></svg><svg class="i-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zm11 1.4L16.4 9l2.1 2.1L20.6 9l1.4 1.4-2.1 2.1 2.1 2.1-1.4 1.4-2.1-2.1-2.1 2.1-1.4-1.4 2.1-2.1z"/></svg></button>
+        <input type="range" id="volume" min="0" max="1" step="0.05" value="1" aria-label="Volume">
         <span id="time">0:00 / 0:00</span>
         <span class="gap"></span>
         <button id="reverse" aria-pressed="false">Reverse</button>
-        <button id="speed" aria-expanded="false" aria-label="Playback speed">1×</button>
         <button id="full" class="round" aria-label="Fullscreen"><svg class="" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg></button>
       </div>
     </div>
@@ -97,6 +114,18 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem
       <p id="status" role="status"></p>
     </section>
     <aside>
+      <div class="card">
+        <h2>Censor</h2>
+        <button id="add">Add black box</button>
+        <div class="pair">
+          <button id="from">Starts here</button><button id="until">Ends here</button>
+          <button id="unkey">Remove keyframe</button><button id="del">Delete box</button>
+        </div>
+        <label for="ease">Tween</label>
+        <select id="ease"><option value="linear">Linear</option><option value="smooth">Smooth</option><option value="hold">Hold (jump)</option></select>
+        <p id="info" class="muted">Pause, drag a box, seek, drag again: it tweens between the two.</p>
+        <button id="export" class="primary">Export MP4</button>
+      </div>
       <div class="card">
         <h2>Save a code</h2>
         <label for="title">Description</label>
@@ -127,6 +156,8 @@ const LADDER = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 6, 8, 12
 let mode = "file";      // "file" (also Streamable) or "youtube"
 let rate = 1;
 let reversing = false;
+let boxes = [], selected = null;
+let held = false;       // reverse is paused, play resumes it
 let generation = 0;     // invalidates stale reverse loops
 let loadId = 0;         // invalidates stale async loads
 let current = null;     // the unsaved video, if any
@@ -170,6 +201,8 @@ function step(dir) {
 
 /* ---------- reverse ---------- */
 function stopReverse() {
+  held = false;
+  $("reverse").setAttribute("aria-pressed", "false");
   if (!reversing) return;
   reversing = false;
   generation++;
@@ -182,6 +215,7 @@ function startReverse() {
   if (mode === "embed") return say(NO_CONTROL);
   if (mode === "file" ? !video.duration : !ytReady) return say("Load a video first.");
   reversing = true;
+  held = false;
   const mine = ++generation;
   $("reverse").setAttribute("aria-pressed", "true");
   let last = performance.now();
@@ -217,10 +251,16 @@ function startReverse() {
   say("Reversing (no audio)");
 }
 
-const toggleReverse = () => reversing ? stopReverse() : startReverse();
+const toggleReverse = () => reversing || held ? stopReverse() : startReverse();
 
 function togglePlay() {
-  if (reversing) return stopReverse();
+  if (reversing) {
+    stopReverse();
+    held = true;
+    $("reverse").setAttribute("aria-pressed", "true");
+    return;
+  }
+  if (held) return startReverse();
   if (mode === "embed") return say(NO_CONTROL);
   if (mode === "youtube") {
     if (ytReady) yt.getPlayerState() === 1 ? yt.pauseVideo() : yt.playVideo();
@@ -232,6 +272,9 @@ function togglePlay() {
 /* ---------- sources ---------- */
 function reset(nextMode) {
   stopReverse();
+  boxes = [];
+  selected = null;
+  $("layer").replaceChildren();
   current = null;
   $("title").value = $("code").textContent = "";
   mode = nextMode;
@@ -409,10 +452,27 @@ $("seek").oninput = e => {
   if (mode === "youtube" && ytReady) yt.seekTo(t, true);
   else if (mode === "file" && video.duration) video.currentTime = t;
 };
-$("mute").onclick = () => {
-  if (mode === "youtube" && ytReady) yt.isMuted() ? yt.unMute() : yt.mute();
-  else video.muted = !video.muted;
-};
+const onYouTube = () => mode === "youtube" && ytReady;
+const isMuted = () => onYouTube() ? yt.isMuted() : video.muted;
+function showMuted(muted) {
+  $("mute").classList.toggle("off", muted);
+  $("mute").setAttribute("aria-pressed", muted);
+}
+function setSound(muted, level = $("volume").valueAsNumber) {
+  if (!muted && level === 0) level = 0.5;
+  $("volume").value = level;
+  video.volume = level;
+  video.muted = muted;
+  if (onYouTube()) {
+    yt.setVolume(level * 100);
+    muted ? yt.mute() : yt.unMute();
+  }
+  showMuted(muted);
+  if (reversing) say("Reverse playback has no sound.");
+}
+$("mute").onclick = () => setSound(!isMuted());
+$("volume").oninput = e => setSound(e.target.valueAsNumber === 0, e.target.valueAsNumber);
+video.onvolumechange = () => { if (mode === "file") showMuted(video.muted); };
 video.onclick = togglePlay;
 $("save").onclick = save;
 
@@ -423,12 +483,6 @@ $("stage").onpointermove = () => {
   clearTimeout(idle);
   idle = setTimeout(() => $("stage").classList.remove("active"), 2500);
 };
-$("speed").onclick = () => {
-  const open = $("menu").hidden;
-  $("menu").hidden = !open;
-  $("speed").setAttribute("aria-expanded", open);
-  $("stage").classList.toggle("menu", open);
-};
 setInterval(() => {
   const playing = reversing || (mode === "youtube" ? ytReady && yt.getPlayerState() === 1 : !video.paused);
   const c = $("stage").classList;
@@ -436,9 +490,129 @@ setInterval(() => {
   c.toggle("empty", mode === "file" && !video.getAttribute("src"));
   c.toggle("yt", mode === "youtube");
   c.toggle("embed", mode === "embed");
-  $("speed").textContent = `${+rate.toFixed(2)}×`;
 }, 200);
 $("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : $("stage").requestFullscreen?.();
+
+/* ---------- censor editor ---------- */
+const EASE = { linear: p => p, smooth: p => p * p * (3 - 2 * p), hold: () => 0 };
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+function boxAt(box, t) {
+  const k = box.keys, i = k.findIndex(q => q.t > t);
+  if (i === 0) return { ...k[0] };
+  if (i < 0) return { ...k.at(-1) };
+  const a = k[i - 1], b = k[i], p = EASE[box.ease]((t - a.t) / (b.t - a.t));
+  return Object.fromEntries(["x", "y", "w", "h"].map(n => [n, a[n] + (b[n] - a[n]) * p]));
+}
+
+function setKey(box, { x, y, w, h }) {
+  const t = video.currentTime;
+  const key = box.keys.find(q => Math.abs(q.t - t) < 0.05);
+  if (key) Object.assign(key, { x, y, w, h });
+  else box.keys.push({ t, x, y, w, h });
+  box.keys.sort((a, b) => a.t - b.t);
+}
+
+function select(box) {
+  selected = box;
+  if (box) $("ease").value = box.ease;
+}
+
+$("add").onclick = () => {
+  if (mode !== "file" || !video.videoWidth) return say("Censoring works on files, Discord videos and saved file codes, not embeds.");
+  if (!Number.isFinite(video.duration)) return say("This video has no known length. Convert it to MP4 first.");
+  stopReverse();
+  video.pause();
+  const el = document.createElement("div");
+  el.className = "box";
+  el.append(document.createElement("i"));
+  const box = { el, start: 0, end: video.duration, ease: "linear", keys: [{ t: video.currentTime, x: 0.4, y: 0.4, w: 0.2, h: 0.15 }] };
+  el.onpointerdown = down => {
+    down.preventDefault();
+    stopReverse();
+    video.pause();
+    select(box);
+    el.setPointerCapture(down.pointerId);
+    const g = boxAt(box, video.currentTime), resize = down.target !== el;
+    el.onpointermove = move => {
+      const dx = (move.clientX - down.clientX) / $("layer").offsetWidth;
+      const dy = (move.clientY - down.clientY) / $("layer").offsetHeight;
+      setKey(box, resize
+        ? { ...g, w: clamp(g.w + dx, 0.01, 1 - g.x), h: clamp(g.h + dy, 0.01, 1 - g.y) }
+        : { ...g, x: clamp(g.x + dx, 0, 1 - g.w), y: clamp(g.y + dy, 0, 1 - g.h) });
+    };
+    el.onlostpointercapture = () => el.onpointermove = null;
+  };
+  boxes.push(box);
+  $("layer").append(el);
+  select(box);
+};
+$("from").onclick = () => { if (selected) selected.start = Math.min(video.currentTime, selected.end); };
+$("until").onclick = () => { if (selected) selected.end = Math.max(video.currentTime, selected.start); };
+$("ease").onchange = e => { if (selected) selected.ease = e.target.value; };
+$("unkey").onclick = () => {
+  if (!selected || selected.keys.length < 2) return;
+  const t = video.currentTime;
+  const i = selected.keys.findIndex(q => Math.abs(q.t - t) < 0.2);
+  if (i >= 0) selected.keys.splice(i, 1);
+  else say("Seek to a keyframe first.");
+};
+$("del").onclick = () => {
+  if (!selected) return;
+  selected.el.remove();
+  boxes = boxes.filter(b => b !== selected);
+  select(boxes.at(-1) ?? null);
+};
+
+(function draw() {
+  const on = mode === "file" && video.videoWidth > 0 && boxes.length > 0;
+  $("stage").classList.toggle("editing", on);
+  $("layer").hidden = !on;
+  if (on) {
+    const cw = video.offsetWidth, ch = video.offsetHeight;
+    const scale = Math.min(cw / video.videoWidth, ch / video.videoHeight);
+    const w = video.videoWidth * scale, h = video.videoHeight * scale;
+    Object.assign($("layer").style, { left: `${(cw - w) / 2}px`, top: `${(ch - h) / 2}px`, width: `${w}px`, height: `${h}px` });
+    const t = video.currentTime;
+    for (const box of boxes) {
+      const g = boxAt(box, t), out = t < box.start || t > box.end;
+      Object.assign(box.el.style, { left: `${g.x * 100}%`, top: `${g.y * 100}%`, width: `${g.w * 100}%`, height: `${g.h * 100}%` });
+      box.el.hidden = out && box !== selected;
+      box.el.classList.toggle("out", out);
+      box.el.classList.toggle("sel", box === selected);
+    }
+  }
+  if (selected) $("info").textContent = `${selected.start.toFixed(1)}s to ${selected.end.toFixed(1)}s. Keyframes: ${selected.keys.map(k => k.t.toFixed(1) + "s").join(", ")}`;
+  requestAnimationFrame(draw);
+})();
+
+$("export").onclick = async () => {
+  const file = current?.type === "fl" ? current.file : null;
+  const code = $("code").textContent;
+  if (!boxes.length) return say("Add a black box first.");
+  if (!file && !/^(fl|dc)-/.test(code)) return say("Press Get code first so the server has this video.");
+  const job = JSON.stringify({
+    code, width: video.videoWidth, height: video.videoHeight,
+    boxes: boxes.map(b => ({ start: b.start, end: b.end >= video.duration - 0.1 ? 1e9 : b.end, ease: b.ease, keys: b.keys })),
+  });
+  const body = new Blob(file ? [job, file] : [job]);
+  $("export").disabled = true;
+  say("Exporting… keep this tab open.");
+  try {
+    const res = await fetch("/api/export", { method: "POST", body, headers: { "X-Upload-Key": $("key").value, "X-Edit-Length": new Blob([job]).size } });
+    if (!res.ok) return say((await res.json()).error);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await res.blob());
+    a.download = "censored.mp4";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    say("Exported. Watch the whole file before posting it.");
+  } catch {
+    say("Export failed. The connection dropped or the file is too large.");
+  } finally {
+    $("export").disabled = false;
+  }
+};
 
 /* ---------- events ---------- */
 $("load").onsubmit = e => { e.preventDefault(); openLink($("url").value.trim()); $("url").blur(); };
