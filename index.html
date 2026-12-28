@@ -70,6 +70,13 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem
 #stage.editing #bar{position:static;opacity:1;pointer-events:auto;padding-top:6px;background:#111}
 .card select{font:inherit;color:var(--text);background:var(--field);border:1px solid var(--line);border-radius:8px;min-height:44px}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#timeline{margin-top:8px}
+#track{position:relative;height:44px;background:var(--panel);border:1px solid var(--line);border-radius:8px;cursor:pointer;margin:0 0 8px}
+#range{position:absolute;top:0;bottom:0;background:var(--accent);opacity:.18}
+#head{position:absolute;top:0;bottom:0;width:2px;background:#f03}
+#track button{position:absolute;top:0;width:24px;height:42px;min-height:0;padding:0;margin-left:-12px;background:none;border:0;color:var(--accent);font-size:20px}
+#track button.on{color:#e0a800;font-size:26px}
+.keys{display:flex;flex-wrap:wrap;gap:8px}
 </style>
 </head>
 <body>
@@ -111,6 +118,15 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem
       </div>
     </div>
   </div>
+      <div id="timeline" hidden>
+        <div id="track"><div id="range"></div><div id="head"></div><div id="marks"></div></div>
+        <div class="keys">
+          <button id="addkey">Add keyframe (K)</button>
+          <button id="prevkey">Previous</button>
+          <button id="nextkey">Next</button>
+          <button id="unkey">Remove keyframe</button>
+        </div>
+      </div>
       <p id="status" role="status"></p>
     </section>
     <aside>
@@ -119,11 +135,11 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem
         <button id="add">Add black box</button>
         <div class="pair">
           <button id="from">Starts here</button><button id="until">Ends here</button>
-          <button id="unkey">Remove keyframe</button><button id="del">Delete box</button>
+          <button id="del">Delete box</button>
         </div>
-        <label for="ease">Tween</label>
+        <label for="ease">Tween from the current keyframe</label>
         <select id="ease"><option value="linear">Linear</option><option value="smooth">Smooth</option><option value="hold">Hold (jump)</option></select>
-        <p id="info" class="muted">Pause, drag a box, seek, drag again: it tweens between the two.</p>
+        <p id="info" class="muted">Seek, then drag the box or press K. Repeat for as many keyframes as you need.</p>
         <button id="export" class="primary">Export MP4</button>
       </div>
       <div class="card">
@@ -140,6 +156,7 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.8rem
         <dl>
           <dt><kbd>Ctrl/⌘ S</kbd></dt><dd>Slower</dd>
           <dt><kbd>D</kbd></dt><dd>Faster</dd>
+          <dt><kbd>K</kbd></dt><dd>Add keyframe</dd>
           <dt><kbd>R</kbd></dt><dd>Reverse</dd>
           <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
         </dl>
@@ -501,21 +518,72 @@ function boxAt(box, t) {
   const k = box.keys, i = k.findIndex(q => q.t > t);
   if (i === 0) return { ...k[0] };
   if (i < 0) return { ...k.at(-1) };
-  const a = k[i - 1], b = k[i], p = EASE[box.ease]((t - a.t) / (b.t - a.t));
+  const a = k[i - 1], b = k[i], p = EASE[a.ease]((t - a.t) / (b.t - a.t));
   return Object.fromEntries(["x", "y", "w", "h"].map(n => [n, a[n] + (b[n] - a[n]) * p]));
 }
 
 function setKey(box, { x, y, w, h }) {
   const t = video.currentTime;
-  const key = box.keys.find(q => Math.abs(q.t - t) < 0.05);
+  const key = keyAt(box, t);
   if (key) Object.assign(key, { x, y, w, h });
-  else box.keys.push({ t, x, y, w, h });
+  else if (box.keys.length >= 50) return say("50 keyframes per box is the limit.");
+  else box.keys.push({ t, x, y, w, h, ease: segment(box, t).ease });
   box.keys.sort((a, b) => a.t - b.t);
 }
 
 function select(box) {
   selected = box;
-  if (box) $("ease").value = box.ease;
+}
+
+const keyAt = (box, t) => box.keys.find(q => Math.abs(q.t - t) < 0.05);
+const segment = (box, t) => box.keys.findLast(q => q.t <= t + 0.05) ?? box.keys[0];
+
+function goTo(t) {
+  stopReverse();
+  video.pause();
+  video.currentTime = t;
+}
+$("addkey").onclick = () => {
+  if (!selected) return say("Select a box first.");
+  stopReverse();
+  video.pause();
+  setKey(selected, boxAt(selected, video.currentTime));
+};
+$("prevkey").onclick = () => {
+  const key = selected?.keys.findLast(q => q.t < video.currentTime - 0.05);
+  if (key) goTo(key.t);
+};
+$("nextkey").onclick = () => {
+  const key = selected?.keys.find(q => q.t > video.currentTime + 0.05);
+  if (key) goTo(key.t);
+};
+$("track").onclick = e => {
+  const r = $("track").getBoundingClientRect();
+  goTo(clamp((e.clientX - r.left) / r.width, 0, 1) * video.duration);
+};
+
+let drawn = "";
+function drawTimeline() {
+  const show = mode === "file" && !!selected;
+  $("timeline").hidden = !show;
+  if (!show) return;
+  const total = video.duration, now = video.currentTime, pct = t => `${(t / total) * 100}%`;
+  $("head").style.left = pct(now);
+  Object.assign($("range").style, { left: pct(selected.start), width: pct(selected.end - selected.start) });
+  const sig = selected.keys.map(k => k.t).join();
+  if (sig !== drawn || $("marks").childElementCount !== selected.keys.length) {
+    drawn = sig;
+    $("marks").replaceChildren(...selected.keys.map(k => {
+      const mark = document.createElement("button");
+      mark.textContent = "◆";
+      mark.style.left = pct(k.t);
+      mark.setAttribute("aria-label", `Keyframe at ${k.t.toFixed(2)} seconds`);
+      mark.onclick = e => { e.stopPropagation(); goTo(k.t); };
+      return mark;
+    }));
+  }
+  selected.keys.forEach((k, i) => $("marks").children[i].classList.toggle("on", Math.abs(k.t - now) < 0.05));
+  if (document.activeElement !== $("ease")) $("ease").value = segment(selected, now).ease;
 }
 
 $("add").onclick = () => {
@@ -526,7 +594,7 @@ $("add").onclick = () => {
   const el = document.createElement("div");
   el.className = "box";
   el.append(document.createElement("i"));
-  const box = { el, start: 0, end: video.duration, ease: "linear", keys: [{ t: video.currentTime, x: 0.4, y: 0.4, w: 0.2, h: 0.15 }] };
+  const box = { el, start: 0, end: video.duration, keys: [{ t: video.currentTime, x: 0.4, y: 0.4, w: 0.2, h: 0.15, ease: "linear" }] };
   el.onpointerdown = down => {
     down.preventDefault();
     stopReverse();
@@ -549,11 +617,11 @@ $("add").onclick = () => {
 };
 $("from").onclick = () => { if (selected) selected.start = Math.min(video.currentTime, selected.end); };
 $("until").onclick = () => { if (selected) selected.end = Math.max(video.currentTime, selected.start); };
-$("ease").onchange = e => { if (selected) selected.ease = e.target.value; };
+$("ease").onchange = e => { if (selected) segment(selected, video.currentTime).ease = e.target.value; e.target.blur(); };
 $("unkey").onclick = () => {
   if (!selected || selected.keys.length < 2) return;
   const t = video.currentTime;
-  const i = selected.keys.findIndex(q => Math.abs(q.t - t) < 0.2);
+  const i = selected.keys.findIndex(q => Math.abs(q.t - t) < 0.05);
   if (i >= 0) selected.keys.splice(i, 1);
   else say("Seek to a keyframe first.");
 };
@@ -583,6 +651,7 @@ $("del").onclick = () => {
     }
   }
   if (selected) $("info").textContent = `${selected.start.toFixed(1)}s to ${selected.end.toFixed(1)}s. Keyframes: ${selected.keys.map(k => k.t.toFixed(1) + "s").join(", ")}`;
+  drawTimeline();
   requestAnimationFrame(draw);
 })();
 
@@ -593,7 +662,7 @@ $("export").onclick = async () => {
   if (!file && !/^(fl|dc)-/.test(code)) return say("Press Get code first so the server has this video.");
   const job = JSON.stringify({
     code, width: video.videoWidth, height: video.videoHeight,
-    boxes: boxes.map(b => ({ start: b.start, end: b.end >= video.duration - 0.1 ? 1e9 : b.end, ease: b.ease, keys: b.keys })),
+    boxes: boxes.map(b => ({ start: b.start, end: b.end >= video.duration - 0.1 ? 1e9 : b.end, keys: b.keys })),
   });
   const body = new Blob(file ? [job, file] : [job]);
   $("export").disabled = true;
@@ -637,7 +706,7 @@ window.addEventListener("keydown", e => {
   if (mod && key === "s") { e.preventDefault(); return step(-1); }
   if (mod || e.altKey || e.target.matches("input:not([type=range])")) return;
   if (key === " " && e.target.matches("button")) return;
-  const action = { d: () => step(1), r: toggleReverse, " ": togglePlay }[key];
+  const action = { d: () => step(1), r: toggleReverse, k: () => $("addkey").click(), " ": togglePlay }[key];
   if (action) { e.preventDefault(); e.stopPropagation(); action(); }
 }, true);
 
